@@ -13,6 +13,7 @@ dependencies = [
     "tenacity>=9.0",
     "psycopg[binary]>=3.2",
     "pandas>=2.2",
+    "email-validator>=2.4.0",
 ]
 
 [project.scripts]
