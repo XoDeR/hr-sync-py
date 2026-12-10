@@ -52,7 +52,9 @@ def generate_employees(count: int = 5000, seed: int = 42, stores: int = 50) -> l
                 "startDate": start.date().isoformat(),
                 "endDate": None,
                 "validFrom": start.date().isoformat(),
-                "lastModifiedDateTime": _iso(BASE_TIME),
+                "lastModifiedDateTime": _iso(
+                    BASE_TIME + timedelta(minutes=rng.randint(0, 120 * 24 * 60))
+                ),
             }
         )
     return out
