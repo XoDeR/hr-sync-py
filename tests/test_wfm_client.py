@@ -139,3 +139,20 @@ def test_threaded_variant_same_semantics(emp: Employee) -> None:
     result = client.send_sync([emp])
     assert result.sent == 1
     assert route.call_count == 2
+
+
+async def test_survives_injected_429_and_503_and_resend_is_replayed(emp: Employee) -> None:
+    from fake_wfm.app import create_app
+
+    ticks = iter(range(10_000_000))
+    app = create_app(clock=lambda: next(ticks) * 0.05, rate_503=0.3, rng_seed=3)
+    transport = httpx.ASGITransport(app=app)
+    emps = [replace(emp, employee_id=f"E{i:03d}") for i in range(40)]
+    async with httpx.AsyncClient(transport=transport, base_url="http://wfm") as http:
+        client = WfmClient(http, sleep=_nosleep, max_attempts=30)
+        first = await client.send(emps)
+        assert (first.sent, first.failed) == (40, [])
+        assert app.state.applied == 40
+        second = await client.send(emps)  # same content -> same keys -> replayed, not re-applied
+        assert second.sent == 40
+        assert app.state.applied == 40
