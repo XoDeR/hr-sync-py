@@ -25,7 +25,14 @@ from hrsync.utils.timing import Timer
 logger = logging.getLogger(__name__)
 
 
-def run_sync(*, mode: pipeline.Mode, batch_size: int, dry_run: bool, push: bool = True) -> RunStats:
+def run_sync(
+    *,
+    mode: pipeline.Mode,
+    batch_size: int = 500,
+    dry_run: bool = False,
+    push: bool = True,
+    run_id: str | None = None,
+) -> RunStats:
     settings = get_settings()
     dsn = settings.database_dsn.get_secret_value()
     timeout = settings.http_timeout
@@ -34,12 +41,18 @@ def run_sync(*, mode: pipeline.Mode, batch_size: int, dry_run: bool, push: bool 
     ) as http:
         if not push:
             return pipeline.run(
-                mode=mode, sf=SfClient(http), dsn=dsn, batch_size=batch_size, dry_run=dry_run
+                mode=mode,
+                sf=SfClient(http),
+                dsn=dsn,
+                batch_size=batch_size,
+                dry_run=dry_run,
+                run_id=run_id,
             )
         # The async client is bound to the event loop that runs the push, so build it lazily.
         target = _LazyWfm()
         return pipeline.run(
             mode=mode, sf=SfClient(http), dsn=dsn, batch_size=batch_size, dry_run=dry_run,
+            run_id=run_id,
             target=target,
         )  # fmt: skip
 

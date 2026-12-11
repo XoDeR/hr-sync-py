@@ -6,6 +6,7 @@ from typing import Any
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 from hrsync.domain.records import Employee
 
@@ -138,3 +139,44 @@ def get_employees(conn: psycopg.Connection, ids: Sequence[str]) -> list[Employee
             (list(ids),),
         )
         return [Employee(*r) for r in cur.fetchall()]
+
+
+def get_employee(conn: psycopg.Connection, employee_id: str) -> Employee | None:
+    found = get_employees(conn, [employee_id])
+    return found[0] if found else None
+
+
+def list_employees(
+    conn: psycopg.Connection, *, store: str | None, limit: int, offset: int
+) -> tuple[list[Employee], int]:
+    """Current rows, optionally for one store, paginated. Returns (page, total)."""
+    base = (
+        f"WITH cur AS (SELECT DISTINCT ON (employee_id) {COLUMNS} FROM employee "  # noqa: S608
+        "ORDER BY employee_id, valid_from DESC) "
+        "SELECT {cols} FROM cur WHERE (%(store)s::text IS NULL OR store_id = %(store)s)"
+    )
+    with conn.cursor() as cur:
+        cur.execute(base.format(cols="count(*)"), {"store": store})
+        total_row = cur.fetchone()
+        total = total_row[0] if total_row else 0
+        cur.execute(
+            base.format(cols=COLUMNS) + " ORDER BY employee_id LIMIT %(limit)s OFFSET %(offset)s",
+            {"store": store, "limit": limit, "offset": offset},
+        )
+        return [Employee(*r) for r in cur.fetchall()], total
+
+
+def claim_idempotency_key(
+    conn: psycopg.Connection, key: str, scope: str, response: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Atomically claim a key. Returns None if we claimed it, else the stored response."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO idempotency_key (key, scope, response) VALUES (%s, %s, %s) "
+            "ON CONFLICT (key) DO NOTHING RETURNING key",
+            (key, scope, Jsonb(response)),
+        )
+        if cur.fetchone() is not None:
+            return None
+    row = conn.execute("SELECT response FROM idempotency_key WHERE key = %s", (key,)).fetchone()
+    return row[0] if row else None

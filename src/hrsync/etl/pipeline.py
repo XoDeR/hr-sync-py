@@ -94,11 +94,12 @@ def run(
     dry_run: bool = False,
     reject_dir: Path = Path("rejects"),
     target: TargetSystem | None = None,
+    run_id: str | None = None,
     failed_dir: Path = Path("failed"),
     now: Callable[[], datetime] = _utcnow,
 ) -> RunStats:
     """Run one sync. Keyword-only so `dry_run=True` can never be passed by accident."""
-    stats = RunStats(run_id=uuid.uuid4().hex[:12], mode=mode)
+    stats = RunStats(run_id=run_id or uuid.uuid4().hex[:12], mode=mode)
     extra = {"run_id": stats.run_id}
     logger.info("run started", extra={**extra, "mode": mode, "dry_run": dry_run})
     if not dry_run:
