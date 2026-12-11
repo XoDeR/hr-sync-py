@@ -32,6 +32,7 @@ class RunStats:
     rejected: int = 0
     pushed: int = 0
     failed: int = 0
+    changed_ids: list[str] = field(default_factory=list)
     rejects: list[dict[str, object]] = field(default_factory=list)
 
     def reconciles(self) -> bool:
