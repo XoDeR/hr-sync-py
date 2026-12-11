@@ -1,4 +1,7 @@
+"""Fake WFM: idempotent employee upserts with a 10 req/s rate limit."""
+
 import json
+import os
 import random
 import time
 from collections import deque
@@ -85,4 +88,4 @@ def create_app(
     return app
 
 
-app = create_app()
+app = create_app(rate_503=float(os.environ.get("FAKE_WFM_503_RATE", "0.05")))
