@@ -1,3 +1,6 @@
+"""ETL pipeline: extract (SF) -> transform (validate) -> load (PostgreSQL)."""
+
+import asyncio
 import json
 import logging
 import uuid
@@ -9,6 +12,7 @@ from typing import Any, Literal
 
 from pydantic import ValidationError
 
+from hrsync.clients.base import PushResult, TargetSystem
 from hrsync.clients.sf_client import SfClient
 from hrsync.db import repo
 from hrsync.db.connection import transaction
@@ -63,6 +67,23 @@ def write_rejects(directory: Path, run_id: str, rejects: list[dict[str, Any]]) -
     return path
 
 
+def write_failed(directory: Path, run_id: str, failed: list[tuple[str, str]]) -> Path:
+    """Per-employee push failures, kept for a re-run (`hrsync repush`)."""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{run_id}.json"
+    items = [{"employee_id": emp_id, "reason": reason} for emp_id, reason in failed]
+    path.write_text(json.dumps(items, indent=2), encoding="utf-8")
+    return path
+
+
+@timed
+def push(*, target: TargetSystem, dsn: str, employee_ids: list[str]) -> PushResult:
+    """Push the current rows of the given employees to the target system."""
+    with transaction(dsn) as conn:
+        employees = repo.get_employees(conn, employee_ids)
+    return asyncio.run(target.send(employees))
+
+
 @timed
 def run(
     *,
@@ -72,6 +93,8 @@ def run(
     batch_size: int = 500,
     dry_run: bool = False,
     reject_dir: Path = Path("rejects"),
+    target: TargetSystem | None = None,
+    failed_dir: Path = Path("failed"),
     now: Callable[[], datetime] = _utcnow,
 ) -> RunStats:
     """Run one sync. Keyword-only so `dry_run=True` can never be passed by accident."""
@@ -96,6 +119,18 @@ def run(
     if stats.rejects and not dry_run:
         path = write_rejects(reject_dir, stats.run_id, stats.rejects)
         logger.warning("rejects written", extra={**extra, "path": str(path)})
+    if target is not None and stats.changed_ids:
+        if dry_run:
+            logger.info(
+                "dry run: push skipped", extra={**extra, "would_push": len(stats.changed_ids)}
+            )
+        else:
+            result = push(target=target, dsn=dsn, employee_ids=stats.changed_ids)
+            stats.pushed = result.sent
+            stats.failed = len(result.failed)
+            if result.failed:
+                path = write_failed(failed_dir, stats.run_id, result.failed)
+                logger.warning("push failures written", extra={**extra, "path": str(path)})
     if not dry_run:
         _finish(dsn, stats, "success", now())
     logger.info(
@@ -105,6 +140,8 @@ def run(
             "extracted": stats.extracted,
             "loaded": stats.loaded,
             "rejected": stats.rejected,
+            "pushed": stats.pushed,
+            "failed": stats.failed,
         },
     )
     return stats

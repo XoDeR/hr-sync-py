@@ -175,3 +175,68 @@ def test_unreconciled_counts_fail_run(
     with pytest.raises(PermanentError):
         pipeline.run(mode="full", sf=_sf(sf_app), dsn=test_dsn, reject_dir=tmp_path)
     assert repo.list_runs(db)[0]["status"] == "failed"
+
+
+# ---- push integration ---------------------------------------------------------------------
+
+
+class FakeTarget:
+    def __init__(self, fail_ids: set[str] | None = None) -> None:
+        self.sent: list[str] = []
+        self.fail_ids = fail_ids or set()
+
+    async def send(self, employees: Any) -> Any:
+        from hrsync.clients.base import PushResult
+
+        result = PushResult()
+        for e in employees:
+            if e.employee_id in self.fail_ids:
+                result.failed.append((e.employee_id, "boom"))
+            else:
+                self.sent.append(e.employee_id)
+                result.sent += 1
+        return result
+
+
+def test_run_pushes_only_changed_and_not_again(
+    db: psycopg.Connection, test_dsn: str, sf_app: TestClient, tmp_path: Path
+) -> None:
+    pipeline.run(mode="full", sf=_sf(sf_app), dsn=test_dsn, reject_dir=tmp_path)
+    sf_app.post("/admin/mutate", params={"n": 20})
+    target = FakeTarget()
+    stats = pipeline.run(
+        mode="delta", sf=_sf(sf_app), dsn=test_dsn, reject_dir=tmp_path, target=target
+    )
+    assert stats.pushed == len(stats.changed_ids) == len(target.sent) >= 15
+    assert repo.list_runs(db)[0]["pushed"] == stats.pushed
+    again = pipeline.run(
+        mode="delta", sf=_sf(sf_app), dsn=test_dsn, reject_dir=tmp_path, target=target
+    )
+    assert again.pushed == 0
+    assert len(target.sent) == stats.pushed  # no duplicates on re-run
+
+
+def test_partial_push_failures_written_for_rerun(
+    db: psycopg.Connection, test_dsn: str, sf_app: TestClient, tmp_path: Path
+) -> None:
+    target = FakeTarget(fail_ids={"E00001", "E00002"})
+    stats = pipeline.run(
+        mode="full", sf=_sf(sf_app), dsn=test_dsn, reject_dir=tmp_path,
+        failed_dir=tmp_path / "failed", target=target,
+    )  # fmt: skip
+    assert stats.failed == 2
+    failed = json.loads((tmp_path / "failed" / f"{stats.run_id}.json").read_text())
+    assert {f["employee_id"] for f in failed} == {"E00001", "E00002"}
+    assert repo.list_runs(db)[0]["failed"] == 2
+    retry_result = pipeline.push(target=FakeTarget(), dsn=test_dsn, employee_ids=["E00001"])
+    assert retry_result.sent == 1
+
+
+def test_dry_run_does_not_push(
+    db: psycopg.Connection, test_dsn: str, sf_app: TestClient, tmp_path: Path
+) -> None:
+    target = FakeTarget()
+    pipeline.run(
+        mode="full", sf=_sf(sf_app), dsn=test_dsn, dry_run=True, reject_dir=tmp_path, target=target
+    )
+    assert target.sent == []
