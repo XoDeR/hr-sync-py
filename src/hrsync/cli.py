@@ -20,6 +20,7 @@ from hrsync.db.connection import apply_schema, transaction
 from hrsync.domain.errors import IntegrationError
 from hrsync.domain.records import Employee, RunStats
 from hrsync.etl import pipeline
+from hrsync.logging_setup import setup_logging
 from hrsync.utils.timing import Timer
 
 logger = logging.getLogger(__name__)
@@ -119,7 +120,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    setup_logging()
     args = build_parser().parse_args(argv)
     if args.command == "migrate":
         with transaction(get_settings().database_dsn.get_secret_value()) as conn:

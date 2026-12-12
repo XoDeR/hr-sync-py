@@ -20,6 +20,7 @@ from hrsync.domain.errors import PermanentError
 from hrsync.domain.models import SfEmployee
 from hrsync.domain.records import Employee, RunStats
 from hrsync.etl import delta
+from hrsync.logging_setup import run_id_var
 from hrsync.utils.decorators import timed
 
 logger = logging.getLogger(__name__)
@@ -100,13 +101,38 @@ def run(
 ) -> RunStats:
     """Run one sync. Keyword-only so `dry_run=True` can never be passed by accident."""
     stats = RunStats(run_id=run_id or uuid.uuid4().hex[:12], mode=mode)
+    token = run_id_var.set(stats.run_id)  # every log line of this run carries the run_id
+    try:
+        return _run(
+            stats, sf=sf, dsn=dsn, batch_size=batch_size, dry_run=dry_run,
+            reject_dir=reject_dir, target=target, failed_dir=failed_dir, now=now,
+        )  # fmt: skip
+    finally:
+        run_id_var.reset(token)
+
+
+def _run(
+    stats: RunStats,
+    *,
+    sf: SfClient,
+    dsn: str,
+    batch_size: int,
+    dry_run: bool,
+    reject_dir: Path,
+    target: TargetSystem | None,
+    failed_dir: Path,
+    now: Callable[[], datetime],
+) -> RunStats:
+    mode: Mode = stats.mode  # type: ignore[assignment]
     extra = {"run_id": stats.run_id}
     logger.info("run started", extra={**extra, "mode": mode, "dry_run": dry_run})
     if not dry_run:
         with transaction(dsn) as conn:
             repo.start_run(conn, stats.run_id, mode, now())
     try:
-        _execute(stats, mode=mode, sf=sf, dsn=dsn, batch_size=batch_size, dry_run=dry_run)
+        extract_transform_load(
+            stats, mode=mode, sf=sf, dsn=dsn, batch_size=batch_size, dry_run=dry_run
+        )
         if not stats.reconciles():
             raise PermanentError(
                 f"counts do not reconcile: extracted={stats.extracted} "
@@ -163,7 +189,8 @@ def _finish(dsn: str, stats: RunStats, status: str, finished_at: datetime) -> No
         )
 
 
-def _execute(
+@timed
+def extract_transform_load(
     stats: RunStats, *, mode: Mode, sf: SfClient, dsn: str, batch_size: int, dry_run: bool
 ) -> None:
     """Extract -> transform -> load in one transaction; watermark saved only if all succeeded."""
