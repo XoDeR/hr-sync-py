@@ -1,3 +1,5 @@
+"""Hub API routes."""
+
 import logging
 import uuid
 from collections.abc import Iterator
@@ -14,6 +16,7 @@ from hrsync.domain.enums import UserRole
 from hrsync.domain.models import EmployeeOut
 from hrsync.domain.pay import weekly_gross
 from hrsync.domain.records import Employee
+from hrsync.etl.reconcile import ReconciliationReport, reconcile
 from hrsync.hub_api.auth import User, current_user, require_admin
 
 logger = logging.getLogger(__name__)
@@ -143,3 +146,10 @@ def start_sync_run(
         )
     background.add_task(request.app.state.runner, run_id=run_id, **body.model_dump())
     return JSONResponse({"run_id": run_id, "status": "accepted"}, status_code=202)
+
+
+@router.get("/reports/reconciliation", response_model=ReconciliationReport)
+def reconciliation_report(request: Request, conn: Conn, user: Admin) -> ReconciliationReport:
+    """Compare the live SF export with the hub table: what HR asks for when numbers differ."""
+    hub_rows, _ = repo.list_employees(conn, store=None, limit=1_000_000, offset=0)
+    return reconcile(request.app.state.sf_export(), hub_rows)

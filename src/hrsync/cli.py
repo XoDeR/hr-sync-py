@@ -20,6 +20,7 @@ from hrsync.db.connection import apply_schema, transaction
 from hrsync.domain.errors import IntegrationError
 from hrsync.domain.records import Employee, RunStats
 from hrsync.etl import pipeline
+from hrsync.etl.reconcile import ReconciliationReport, reconcile
 from hrsync.logging_setup import setup_logging
 from hrsync.utils.timing import Timer
 
@@ -78,6 +79,17 @@ def repush(path: Path) -> PushResult:
     return pipeline.push(target=_LazyWfm(), dsn=dsn, employee_ids=ids)
 
 
+def reconcile_now() -> ReconciliationReport:
+    settings = get_settings()
+    with make_client(
+        settings.sf_base_url, settings.sf_token.get_secret_value(), timeout=settings.http_timeout
+    ) as http:
+        sf_records = list(SfClient(http).fetch_employees())
+    with transaction(settings.database_dsn.get_secret_value()) as conn:
+        hub_rows, _ = repo.list_employees(conn, store=None, limit=1_000_000, offset=0)
+    return reconcile(sf_records, hub_rows)
+
+
 def bench_push(limit: int) -> dict[str, float]:
     """Push the same employees with asyncio and with a thread pool; return seconds for each."""
     settings = get_settings()
@@ -115,6 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("file", type=Path)
     bp = sub.add_parser("bench-push", help="time asyncio vs thread-pool push of N employees")
     bp.add_argument("--limit", type=int, default=100)
+    sub.add_parser("reconcile", help="compare the SF export with the hub table")
     sub.add_parser("migrate", help="apply sql/*.sql to the database")
     return parser
 
@@ -127,6 +140,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             apply_schema(conn)
         print("schema applied")
         return 0
+    if args.command == "reconcile":
+        report = reconcile_now()
+        print(report.model_dump_json(indent=2))
+        print(f"differences: {report.differences}")
+        return 0 if report.differences == 0 else 1
     if args.command == "repush":
         result = repush(args.file)
         print(f"repush: sent={result.sent} failed={len(result.failed)}")
