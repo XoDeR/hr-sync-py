@@ -60,3 +60,42 @@ def db(test_dsn: str) -> Iterator[psycopg.Connection]:
         conn.commit()
         yield conn
         conn.rollback()
+
+
+# ---- hub api fixtures ---------------------------------------------------------------------
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from hrsync.domain.models import SfEmployee  # noqa: E402
+from hrsync.hub_api.main import create_app as create_hub_app  # noqa: E402
+
+TOKENS = "admin-tok:hr_admin,mgr1-tok:store_manager:S001,mgr2-tok:store_manager:S002"
+
+
+@pytest.fixture
+def started_runs() -> list[dict[str, Any]]:
+    return []
+
+
+@pytest.fixture
+def api(test_dsn: str, db: psycopg.Connection, started_runs: list[dict[str, Any]]) -> TestClient:
+    """Hub API client on the test database; background sync runs are recorded, not executed."""
+    app = create_hub_app(dsn=test_dsn, tokens=TOKENS, runner=lambda **kw: started_runs.append(kw))
+    return TestClient(app)
+
+
+def auth(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def seeded(db: psycopg.Connection, raw_employee: dict[str, Any]) -> None:
+    """E00001 and E00002 in store S001, E00003 in store S002."""
+    from hrsync.db import repo
+
+    emps = []
+    for emp_id, store in [("E00001", "S001"), ("E00002", "S001"), ("E00003", "S002")]:
+        raw = {**raw_employee, "personIdExternal": emp_id, "store": store}
+        emps.append(SfEmployee.model_validate(raw).to_employee())
+    repo.upsert_many(db, emps)
+    db.commit()
